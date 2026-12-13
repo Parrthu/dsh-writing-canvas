@@ -102,6 +102,7 @@ def parse_blocks(content: str) -> list[dict]:
     """识别文档段落，并记录每组有序列表的首号。"""
     blocks: list[dict] = []
     list_delimiter = None
+    list_item = None
     fence = None
     for raw in content.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         stripped = raw.strip()
@@ -109,6 +110,7 @@ def parse_blocks(content: str) -> list[dict]:
         if fence is not None or marker is not None:
             blocks.append({"kind": "body", "text": raw, "literal": True})
             list_delimiter = None
+            list_item = None
             if fence is None:
                 fence = marker.group()
             elif re.fullmatch(re.escape(fence[0]) + f"{{{len(fence)},}}", stripped):
@@ -121,8 +123,11 @@ def parse_blocks(content: str) -> list[dict]:
         expanded = raw.expandtabs(4)
         indent = len(expanded) - len(expanded.lstrip())
         previous = blocks[-1] if blocks else {}
-        if previous.get("kind") in LIST_KINDS and indent >= previous["indent"]:
-            append_line(previous, raw, stripped)
+        if list_item is not None and indent >= list_item["indent"]:
+            after_blank = previous.get("kind") == "blank"
+            append_line(list_item, raw, stripped, after_blank=after_blank)
+            while blocks[-1]["kind"] == "blank":
+                blocks.pop()
             continue
 
         heading = re.match(r"^(#{1,3})[ \t]+(.+)$", stripped)
@@ -145,6 +150,7 @@ def parse_blocks(content: str) -> list[dict]:
             block = {"kind": "body", "text": stripped}
 
         list_delimiter = numbered[2] if block["kind"] == "ol" else None
+        list_item = block if block["kind"] in LIST_KINDS else None
         if block["kind"] in ("body", "quote") and previous.get("kind") == block["kind"] and previous.get("break") is not None:
             append_line(previous, raw, block["text"])
         else:
@@ -154,9 +160,11 @@ def parse_blocks(content: str) -> list[dict]:
     return blocks
 
 
-def append_line(block: dict, raw: str, text: str) -> None:
+def append_line(block: dict, raw: str, text: str, *, after_blank: bool = False) -> None:
     pending = block.get("break")
     prefix, separator = (block["text"], " ") if pending is None else (pending, "\n")
+    if after_blank:
+        separator = "\n\n"
     block["text"] = prefix + separator + text
     ending = hard_break_text(raw, text)
     block["break"] = None if ending is None else prefix + separator + ending
