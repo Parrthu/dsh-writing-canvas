@@ -62,6 +62,10 @@ except ImportError as exc:  # pragma: no cover - 环境缺库时给出可读原�
 # 以及行内 **加粗**、*斜体*、`代码`。其余语法按普通文本处理（不猜测、不报错）。
 
 BODY_STYLE = "Writing Canvas Body"
+TITLE_STYLE = "Writing Canvas Title"
+HEADING_LEVELS = {"h1": 0, "h2": 1, "h3": 2}
+SEPARATOR_TEXT = "—" * 18
+LIST_KINDS = ("ul", "ol")
 LIST_STYLES = ("List Bullet", "List Number")
 
 INLINE_PATTERN = re.compile(r"(\*\*.+?\*\*|\*[^*]+?\*|`[^`]+?`)")
@@ -84,46 +88,93 @@ def parse_inline(text: str) -> list[tuple[str, dict]]:
     return parts or [("", {})]
 
 
+def hard_break_text(line: str, text: str) -> str | None:
+    """返回 Markdown 强制换行前的文字。"""
+    if line.endswith("  "):
+        return text
+    tail = re.search(r"\\+$", text)
+    if tail is not None and len(tail.group()) % 2 == 1:
+        return text[:-1]
+    return None
+
+
 def parse_blocks(content: str) -> list[dict]:
-    """把 Markdown 内容解析成块序列。
-
-    @param content: Markdown 正文。
-    @returns: [{ kind, text, level }]，kind ∈ title/h1/h2/h3/quote/ul/ol/body/hr
-    """
+    """识别文档段落，并记录每组有序列表的首号。"""
     blocks: list[dict] = []
-    for raw in content.replace("\r\n", "\n").split("\n"):
-        line = raw.rstrip()
-        stripped = line.strip()
-
+    list_delimiter = None
+    fence = None
+    for raw in content.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = raw.strip()
+        marker = re.match(r"^(\x60{3,}|~{3,})", stripped)
+        if fence is not None or marker is not None:
+            blocks.append({"kind": "body", "text": raw, "literal": True})
+            list_delimiter = None
+            if fence is None:
+                fence = marker.group()
+            elif re.fullmatch(re.escape(fence[0]) + f"{{{len(fence)},}}", stripped):
+                fence = None
+            continue
         if stripped == "":
             blocks.append({"kind": "blank", "text": ""})
             continue
+
+        expanded = raw.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip())
+        previous = blocks[-1] if blocks else {}
+        if previous.get("kind") in LIST_KINDS and indent >= previous["indent"]:
+            append_line(previous, raw, stripped)
+            continue
+
+        heading = re.match(r"^(#{1,3})[ \t]+(.+)$", stripped)
+        numbered = re.match(r"^([0-9]{1,9})([.)])[ \t]+(.+)$", stripped)
+        bullet = re.match(r"^[-*+][ \t]+(.+)$", stripped)
         if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", stripped):
-            blocks.append({"kind": "hr", "text": ""})
-            continue
+            block = {"kind": "hr", "text": ""}
+        elif heading:
+            text = re.sub(r"[ \t]+#+$", "", heading[2]).strip()
+            block = {"kind": f"h{len(heading[1])}", "text": text}
+        elif stripped.startswith("> "):
+            block = {"kind": "quote", "text": stripped[2:].strip()}
+        elif bullet:
+            block = {"kind": "ul", "text": bullet[1], "indent": indent + bullet.start(1)}
+        elif numbered:
+            block = {"kind": "ol", "text": numbered[3], "indent": indent + numbered.start(3)}
+            if numbered[2] != list_delimiter:
+                block["start"] = int(numbered[1])
+        else:
+            block = {"kind": "body", "text": stripped}
 
-        heading = re.match(r"^(#{1,3})\s+(.*)$", stripped)
-        if heading:
-            level = len(heading.group(1))
-            blocks.append({"kind": f"h{level}", "text": heading.group(2).strip()})
-            continue
-
-        if stripped.startswith("> "):
-            blocks.append({"kind": "quote", "text": stripped[2:].strip()})
-            continue
-
-        bullet = re.match(r"^[-*+]\s+(.*)$", stripped)
-        if bullet:
-            blocks.append({"kind": "ul", "text": bullet.group(1).strip()})
-            continue
-
-        numbered = re.match(r"^\d+[.)]\s+(.*)$", stripped)
-        if numbered:
-            blocks.append({"kind": "ol", "text": numbered.group(1).strip()})
-            continue
-
-        blocks.append({"kind": "body", "text": stripped})
+        list_delimiter = numbered[2] if block["kind"] == "ol" else None
+        if block["kind"] in ("body", "quote") and previous.get("kind") == block["kind"] and previous.get("break") is not None:
+            append_line(previous, raw, block["text"])
+        else:
+            if block["kind"] in ("body", "quote", *LIST_KINDS):
+                block["break"] = hard_break_text(raw, block["text"])
+            blocks.append(block)
     return blocks
+
+
+def append_line(block: dict, raw: str, text: str) -> None:
+    pending = block.get("break")
+    prefix, separator = (block["text"], " ") if pending is None else (pending, "\n")
+    block["text"] = prefix + separator + text
+    ending = hard_break_text(raw, text)
+    block["break"] = None if ending is None else prefix + separator + ending
+
+
+def inline_text(text: str) -> str:
+    return "".join(fragment for fragment, _ in parse_inline(text))
+
+
+def document_parts(content: str, title: str | None) -> tuple[str | None, list[dict]]:
+    blocks = parse_blocks(content)
+    first = next((index for index, block in enumerate(blocks) if block["kind"] != "blank"), None)
+    if first is not None and blocks[first]["kind"] == "h1":
+        heading = blocks[first]["text"]
+        if title is None or inline_text(heading) == inline_text(title).strip():
+            title = heading
+            del blocks[first]
+    return title, blocks
 
 
 # --------------------------------------------------------------------------
@@ -226,15 +277,39 @@ def add_page_number_footer(section, spec: dict) -> None:
 # --------------------------------------------------------------------------
 
 
+def set_outline_level(paragraph, level: int) -> None:
+    outline = OxmlElement("w:outlineLvl")
+    outline.set(qn("w:val"), str(level))
+    paragraph._p.get_or_add_pPr().insert_element_before(
+        outline, "w:divId", "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange",
+    )
+
+
+def new_numbering(document, start: int) -> int:
+    """从默认列表版式创建独立的编号实例。"""
+    numbering = document.part.numbering_part.element
+    style_num_id = document.styles[LIST_STYLES[1]].element.pPr.numPr.numId.val
+    abstract_id = numbering.num_having_numId(style_num_id).abstractNumId.val
+    group = numbering.add_num(abstract_id)
+    group.add_lvlOverride(ilvl=0).add_startOverride(start)
+    return group.numId
+
+
 def build_document(content: str, spec: dict, title: str | None) -> Document:
     """按规格把 Markdown 内容生成一个 Word 文档。"""
     document = Document()
+    compat = document.settings.element.find(qn("w:compat"))
+    if compat is not None and compat.find(qn("w:doNotExpandShiftReturn")) is None:
+        compat.insert(0, OxmlElement("w:doNotExpandShiftReturn"))
 
     # 默认样式也设成正文规格，避免未显式设置的文字走回 Word 默认字体。
     normal = document.styles["Normal"]
     body_style = document.styles.add_style(BODY_STYLE, WD_STYLE_TYPE.PARAGRAPH)
     body_style.base_style = normal
     body_style.hidden = True
+    title_style = document.styles.add_style(TITLE_STYLE, WD_STYLE_TYPE.PARAGRAPH)
+    title_style.base_style = normal
+    title_style.hidden = True
     normal.font.name = spec["body"].get("fontAscii") or "Times New Roman"
     normal.font.size = Pt(float(spec["body"].get("sizePt") or 12))
     normal_rpr = normal.element.get_or_add_rPr()
@@ -259,27 +334,9 @@ def build_document(content: str, spec: dict, title: str | None) -> Document:
         if page.get(key) is not None:
             setattr(section, attr, Mm(float(page[key])))
 
-    blocks = parse_blocks(content)
-
-    # 标题处理：显式传入的标题优先，并且要把正文里**重复的那个一级标题去掉**，
-    # 否则标题会出现两次，后续按位置抽样校验正文时也会取错段落。
-    doc_title = title
-    if doc_title is None:
-        for index, block in enumerate(blocks):
-            if block["kind"] == "h1":
-                doc_title = block["text"]
-                blocks = blocks[:index] + blocks[index + 1 :]
-                break
-    else:
-        for index, block in enumerate(blocks):
-            if block["kind"] == "blank":
-                continue
-            if block["kind"] == "h1" and block["text"].strip() == doc_title.strip():
-                blocks = blocks[:index] + blocks[index + 1 :]
-            break
-
+    doc_title, blocks = document_parts(content, title)
     if doc_title:
-        paragraph = document.add_paragraph()
+        paragraph = document.add_paragraph(style=title_style)
         apply_paragraph_format(paragraph, {**spec.get("title", {}), "firstLineIndentChars": 0})
         for text, style in parse_inline(doc_title):
             run = paragraph.add_run(text)
@@ -292,6 +349,7 @@ def build_document(content: str, spec: dict, title: str | None) -> Document:
         "quote": spec.get("quote", spec["body"]),
     }
 
+    num_id = None
     for block in blocks:
         kind = block["kind"]
         if kind == "blank":
@@ -299,19 +357,28 @@ def build_document(content: str, spec: dict, title: str | None) -> Document:
         if kind == "hr":
             paragraph = document.add_paragraph()
             apply_paragraph_format(paragraph, {**spec["body"], "firstLineIndentChars": 0})
-            apply_run_font(paragraph.add_run("—" * 18), spec["body"])
+            apply_run_font(paragraph.add_run(SEPARATOR_TEXT), spec["body"])
             continue
 
         paragraph = document.add_paragraph(style=body_style if kind == "body" else None)
-        if kind in ("ul", "ol"):
+        if kind in LIST_KINDS:
             paragraph.style = document.styles[LIST_STYLES[0] if kind == "ul" else LIST_STYLES[1]]
+            if kind == "ol":
+                if "start" in block:
+                    num_id = new_numbering(document, block["start"])
+                num_pr = paragraph._p.get_or_add_pPr().get_or_add_numPr()
+                num_pr.get_or_add_ilvl().val = 0
+                num_pr.get_or_add_numId().val = num_id
             apply_paragraph_format(paragraph, {**spec["body"], "firstLineIndentChars": 0})
             run_spec = spec["body"]
         else:
             run_spec = style_map.get(kind, spec["body"])
             apply_paragraph_format(paragraph, run_spec)
+            if kind in HEADING_LEVELS:
+                set_outline_level(paragraph, HEADING_LEVELS[kind])
 
-        for text, style in parse_inline(block["text"]):
+        fragments = [(block["text"], {})] if block.get("literal") else parse_inline(block["text"])
+        for text, style in fragments:
             run = paragraph.add_run(text)
             bold = style.get("bold")
             if style.get("bold") is None and run_spec.get("bold") is not None:
@@ -356,7 +423,60 @@ def _close(a: Any, b: Any, tolerance: float = 0.6) -> bool:
         return False
 
 
-def verify_document(path: str, spec: dict) -> dict:
+def check_structure(document, parts: tuple, check) -> None:
+    """比较正文、标题层级与编号实例，避免仅凭版式判断成功。"""
+    title, source_blocks = parts
+    blocks = [block for block in source_blocks if block["kind"] != "blank"]
+    expected_text = [inline_text(title)] if title else []
+    expected_outline = [None] if title else []
+    expected_groups: list[list[int]] = []
+    for block in blocks:
+        kind = block["kind"]
+        text = block["text"]
+        expected_text.append(SEPARATOR_TEXT if kind == "hr" else text if block.get("literal") else inline_text(text))
+        expected_outline.append(HEADING_LEVELS.get(kind))
+        if kind == "ol":
+            if "start" in block:
+                expected_groups.append([block["start"], 0])
+            expected_groups[-1][1] += 1
+
+    paragraphs = document.paragraphs
+    check("正文·段落文字", len(expected_text), len(paragraphs), [p.text for p in paragraphs] == expected_text)
+    outlines = []
+    for paragraph in paragraphs:
+        level = paragraph._p.xpath("./w:pPr/w:outlineLvl/@w:val")
+        outlines.append(int(level[0]) if level else None)
+    check("章节·大纲级别", expected_outline, outlines, outlines == expected_outline)
+
+    actual_groups: list[list[int | None]] = []
+    seen = set()
+    groups_valid = True
+    previous_id = None
+    numbering = document.part.numbering_part.element
+    for paragraph in paragraphs:
+        if paragraph.style.name != LIST_STYLES[1]:
+            previous_id = None
+            continue
+        ids = paragraph._p.xpath("./w:pPr/w:numPr/w:numId/@w:val")
+        levels = paragraph._p.xpath("./w:pPr/w:numPr/w:ilvl/@w:val")
+        if not ids or levels != ["0"]:
+            groups_valid = False
+            continue
+        num_id = int(ids[0])
+        if num_id != previous_id:
+            if num_id in seen:
+                groups_valid = False
+            seen.add(num_id)
+            starts = numbering.xpath(
+                f"./w:num[@w:numId='{num_id}']/w:lvlOverride[@w:ilvl='0']/w:startOverride/@w:val",
+            )
+            actual_groups.append([int(starts[0]) if len(starts) == 1 else None, 0])
+            previous_id = num_id
+        actual_groups[-1][1] += 1
+    check("列表·各组首号与项数", expected_groups, actual_groups, groups_valid and actual_groups == expected_groups)
+
+
+def verify_document(path: str, spec: dict, parts: tuple | None = None) -> dict:
     """重新打开生成的文件，逐项核对规格是否真的写进去了。"""
     checks: list[dict] = []
 
@@ -384,9 +504,12 @@ def verify_document(path: str, spec: dict) -> dict:
     paragraphs = [p for p in document.paragraphs if p.text.strip() != ""]
     body = spec["body"]
 
-    # 标题段落：居中 + 字号 + 中文字体
-    if paragraphs and spec.get("title"):
-        title_paragraph = paragraphs[0]
+    # 新文件显式标记文档标题。旧文件保留原有的首段判断。
+    if TITLE_STYLE in document.styles:
+        title_paragraph = next((paragraph for paragraph in paragraphs if paragraph.style.name == TITLE_STYLE), None)
+    else:
+        title_paragraph = paragraphs[0] if paragraphs else None
+    if title_paragraph is not None and spec.get("title"):
         title_spec = spec["title"]
         alignment = title_paragraph.paragraph_format.alignment
         check(
@@ -404,7 +527,7 @@ def verify_document(path: str, spec: dict) -> dict:
 
     # 新文件通过段落样式识别正文，避免把同样使用正文字体的列表或标题当作正文。
     # 旧文件没有此样式，仍可按字体取样。
-    body_paragraphs = paragraphs[1:]
+    body_paragraphs = [paragraph for paragraph in paragraphs if paragraph is not title_paragraph]
     body_font = body.get("fontEastAsia")
     font_histogram: dict[str, int] = {}
     legacy_samples = []
@@ -460,6 +583,8 @@ def verify_document(path: str, spec: dict) -> dict:
         expected = str(int(float(body["firstLineIndentChars"]) * 100))
         check("正文·首行缩进(字符×100)", expected, chars, chars == expected)
 
+    if parts is not None:
+        check_structure(document, parts, check)
     failed = [item for item in checks if not item["ok"]]
     return {
         "passed": len(failed) == 0,
@@ -493,15 +618,18 @@ def main() -> None:
         return
 
     if mode == "verify":
-        report = verify_document(out_path, spec)
+        parts = document_parts(job["content"], job.get("title")) if "content" in job else None
+        report = verify_document(out_path, spec, parts)
         print(json.dumps({"ok": report["passed"], "verification": report}, ensure_ascii=False))
         return
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-    document = build_document(job.get("content", ""), spec, job.get("title"))
+    content = job.get("content", "")
+    title = job.get("title")
+    document = build_document(content, spec, title)
     document.save(out_path)
 
-    report = verify_document(out_path, spec)
+    report = verify_document(out_path, spec, document_parts(content, title))
     warnings: list[str] = []
     if not report["passed"]:
         warnings.append("生成后的回读校验未全部通过，详见 checks。")

@@ -807,6 +807,7 @@ window.__ModuleLoader__.load({
       // ---- 载入 ----------------------------------------------------------
       React.useEffect(() => {
         let cancelled = false;
+        if (dirtyRef.current || savingRef.current) return undefined;
         setStatus('loading');
         setMessage(null);
         setConflict(null);
@@ -815,6 +816,7 @@ window.__ModuleLoader__.load({
           .then(({ ok, data }) => {
             if (cancelled) return;
             if (!ok) throw new Error(data?.message ?? data?.error ?? '读取失败');
+            if (dirtyRef.current || savingRef.current) return;
             applyServer(data);
             setText(data.latest?.content ?? '');
             setAnnotations(Array.isArray(data.annotations) ? data.annotations : []);
@@ -1203,14 +1205,11 @@ window.__ModuleLoader__.load({
         const refresh = async () => {
           const { ok, data } = await apiGet('/doc', targetQuery(target));
           if (disposed || !ok) return;
+          if (dirtyRef.current || savingRef.current) return;
           applyServer(data);
           setAnnotations(Array.isArray(data.annotations) ? data.annotations : []);
           setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
           setWriting(data.writing ?? { active: false, startedAt: null, note: '' });
-          if (dirtyRef.current) {
-            setMessage('AI 刚写入了新版本，但你本地还有未保存的改动，所以没有自动替换。');
-            return;
-          }
           // 只有 AI 正在写时才跟随：那是「字一个个长出来，视野跟着走」的场合。
           // 其余 doc-changed（例如用户自己打字触发的自动保存回显）只做同步，
           // 绝不能顺手把视图拉到底部。
@@ -1779,6 +1778,13 @@ window.__ModuleLoader__.load({
         },
         [targetKey, applyServer],
       );
+
+      const beforeLeave = props.beforeLeave;
+      React.useEffect(() => {
+        if (beforeLeave === undefined) return undefined;
+        beforeLeave.current = async () => !savingRef.current && (!dirtyRef.current || await save());
+        return () => { beforeLeave.current = null; };
+      }, [beforeLeave, save]);
 
       // ---- 自动保存（停止输入后）------------------------------------------
       React.useEffect(() => {
@@ -2899,6 +2905,17 @@ window.__ModuleLoader__.load({
       const [index, setIndex] = React.useState(null);
       const [selected, setSelected] = React.useState(null);
       const [reloadToken, setReloadToken] = React.useState(0);
+      const beforeLeave = React.useRef(null);
+      const navigating = React.useRef(false);
+      const navigate = async (action) => {
+        if (navigating.current) return;
+        navigating.current = true;
+        try {
+          if (await (beforeLeave.current?.() ?? true)) await action();
+        } finally {
+          navigating.current = false;
+        }
+      };
 
       /** 顶部动作：全部用图标 + 悬浮说明，不放文字按钮。 */
       const actions = props?.actions ?? {};
@@ -2915,7 +2932,7 @@ window.__ModuleLoader__.load({
           iconButton({
             icon: IconChat,
             title: '新建会话',
-            onClick: () => actions.newSession?.(),
+            onClick: () => void navigate(() => actions.newSession?.()),
           }),
           iconButton({
             icon: IconRefresh,
@@ -2926,7 +2943,7 @@ window.__ModuleLoader__.load({
             icon: IconPlus,
             title: '在对话旁打开画布',
             primary: true,
-            onClick: () => actions.openBeside?.('workbench'),
+            onClick: () => void navigate(() => actions.openBeside?.('workbench')),
           }),
         );
 
@@ -2968,22 +2985,22 @@ window.__ModuleLoader__.load({
       const targetWorkspace = selected?.workspace ?? index?.workspaces?.[0]?.path ?? null;
 
       /** 新建文档并立刻切过去。 */
-      const createDocument = async () => {
+      const createDocument = () => navigate(async () => {
         const created = await actions.newDocument?.(targetWorkspace);
-        if (created !== null && created !== undefined) {
+        if (created !== null && created !== undefined && await (beforeLeave.current?.() ?? true)) {
           setSelected({ workspace: created.workspace, docId: created.docId });
           setReloadToken((n) => n + 1);
         }
-      };
+      });
 
-      const pick = (doc) => {
+      const pick = (doc) => navigate(() => {
         setSelected({ workspace: doc.workspace, docId: doc.docId });
         try {
           localStorage.setItem(WORKBENCH_SELECTION_KEY, `${doc.workspace}|${doc.docId}`);
         } catch {
           // 记忆失败不影响使用。
         }
-      };
+      });
 
       const renderDocs = () =>
         h(
@@ -3014,7 +3031,7 @@ window.__ModuleLoader__.load({
                             ? 'true'
                             : 'false',
                         title: `${doc.title}\n${doc.workspace}\nv${doc.latest} · ${formatTime(doc.updatedAt)}`,
-                        onClick: () => pick(doc),
+                        onClick: () => void pick(doc),
                       },
                       h(IconDoc, { size: 15 }),
                       h(
@@ -3063,8 +3080,9 @@ window.__ModuleLoader__.load({
 
       return h(Canvas, {
         ctx: pluginCtx,
-        key: `${selected.workspace}|${selected.docId}|${reloadToken}`,
+        key: `${selected.workspace}|${selected.docId}`,
         target: { workspace: selected.workspace, docId: selected.docId },
+        beforeLeave,
         variant: 'workbench',
         renderDocs,
         headerExtra,

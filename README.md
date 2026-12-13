@@ -9,14 +9,14 @@ DeepSeek Harness 的写作插件，包名 `dsh-writing-canvas`。
 
 ## 安装
 
-本地试用包是 `dsh-writing-canvas-0.2.1-local.1.tgz`。候选包声明支持 DSH
+本地试用包是 `dsh-writing-canvas-0.2.1-local.2.tgz`。候选包声明支持 DSH
 `0.2.0-rc.2` 和 `0.2.2-rc.5`，本次使用后者验证。公开发行版 `0.1.0` 只声明支持
 `0.2.0-rc.2`。
 
 在试用用的独立配置中安装本地包：
 
 ```bash
-dsh plugin --profile web add --offline --ignore-scripts file:./dsh-writing-canvas-0.2.1-local.1.tgz
+dsh plugin --profile web add --offline --ignore-scripts file:./dsh-writing-canvas-0.2.1-local.2.tgz
 dsh --profile web --host 127.0.0.1 --no-open
 ```
 
@@ -26,6 +26,7 @@ dsh --profile web --host 127.0.0.1 --no-open
 默认可导出通用 DOCX，也可以选用内置 DOCX 版式。系统目录选择器不可用时，文件存到
 工作区的 `.writing-canvas/exports/`，界面会显示实际位置。导出所需的 Python 必须可以
 `import docx`，也可以通过 `DSH_PYTHON` 指定解释器。同名文件保留，并为新导出文件添加编号。
+有序列表按每组的首号使用 Word 原生编号，章节可通过 Word 的大纲浏览。
 
 卸载：
 
