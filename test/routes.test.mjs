@@ -255,3 +255,36 @@ test('非法 JSON 请求体被拒绝', async () => {
     assert.equal(res.json.error, 'internal-error');
   });
 });
+
+
+test('重复创建不会替换已有文档', async () => {
+  await withHandler(async (handler, workspace) => {
+    const content = '灯塔的光越过窗台。';
+    const first = await call(handler, 'POST', '/writing-canvas/api/docs/create', {
+      workspace, docId: 'same-id', title: '灯塔旁的信', content,
+    });
+    assert.equal(first.status, 200);
+    const retry = await call(handler, 'POST', '/writing-canvas/api/docs/create', {
+      workspace, docId: 'same-id', content: '',
+    });
+    assert.equal(retry.status, 409);
+    assert.equal(retry.json.error, 'document-exists');
+    const query = new URLSearchParams({ workspace, docId: 'same-id' });
+    const current = await call(handler, 'GET', `/writing-canvas/api/doc?${query}`);
+    assert.equal(current.json.latest.content, content);
+    assert.equal(current.json.meta.title, '灯塔旁的信');
+  });
+});
+
+
+test('没有工作区时返回可操作的提示', async () => {
+  const handler = createApiHandler({
+    config: { stateDir: '.writing-canvas' },
+    listWorkspaces: () => [],
+    resolveWorkspacePath: async () => assert.fail('没有工作区时不应寻址'),
+  });
+  const response = await call(handler, 'GET', '/writing-canvas/api/doc');
+  assert.equal(response.status, 400);
+  assert.equal(response.json.error, 'workspace-required');
+  assert.match(response.json.message, /添加工作区/);
+});

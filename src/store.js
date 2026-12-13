@@ -296,6 +296,8 @@ export class DocumentStore {
       const metaPath = join(dir, 'meta.json');
       const existing = existsSync(metaPath) ? JSON.parse(await readFile(metaPath, 'utf8')) : null;
 
+      if (options.createOnly === true && existing !== null) return { alreadyExists: true };
+
       // 空内容保护：**绝不允许用空白内容静默覆盖一份非空文档**。
       //
       // 空保存可能是误触、可能是界面在重载期间状态未就绪，也可能是用户真的想清空——

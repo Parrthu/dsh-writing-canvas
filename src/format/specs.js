@@ -148,8 +148,11 @@ export const FORMAT_SPECS = {
  */
 export function getFormatSpec(id) {
   if (typeof id !== 'string' || id === '') return null;
-  const spec = FORMAT_SPECS[id];
-  return spec === undefined ? null : { id, spec };
+  return Object.hasOwn(FORMAT_SPECS, id) ? { id, spec: FORMAT_SPECS[id] } : null;
+}
+
+export function savedDocxSpec(format) {
+  return getFormatSpec(format?.set)?.id ?? format?.spec ?? 'plain-docx';
 }
 
 /** 列出全部规格（供界面下拉使用）。 */

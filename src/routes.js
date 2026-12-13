@@ -16,9 +16,10 @@
  * @module dsh-writing-canvas/routes
  */
 
+import packageJson from '../package.json' with { type: 'json' };
 import { AnnotationStore } from './annotations.js';
 import { exportDocx } from './format/docx.js';
-import { getFormatSpec, listFormatSpecs } from './format/specs.js';
+import { getFormatSpec, listFormatSpecs, savedDocxSpec } from './format/specs.js';
 import { BUILTIN_MARKDOWN_SETS, WorkspaceLibrary } from './library.js';
 import { DocumentStore } from './store.js';
 import { SuggestionStore, applySuggestion } from './suggestions.js';
@@ -214,6 +215,9 @@ export function createApiHandler({
    */
   const resolveTarget = async (params) => {
     const known = listWorkspaces();
+    if (known.length === 0) {
+      return { error: 'workspace-required', message: '请先在 DSH 中添加工作区。' };
+    }
 
     if (typeof params.workspace === 'string' && params.workspace !== '') {
       const match = known.find((item) => item.path === params.workspace);
@@ -264,6 +268,7 @@ export function createApiHandler({
           plugin: 'dsh-writing-canvas',
           phase: 'P4',
           release: '0.2.0-rc.2',
+          version: packageJson.version,
           stateDir: config.stateDir,
           constraintsSection: 'writing-canvas:constraints',
           // 写作提示注入的实际状态。宿主行挂在宿主组合里对**每个会话**都生效，
@@ -291,7 +296,7 @@ export function createApiHandler({
       if (route === '/events' && method === 'GET') {
         const target = await resolveTarget(paramsFromUrl(url));
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         if (bus === undefined) {
@@ -353,7 +358,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 64 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const docId =
@@ -367,8 +372,12 @@ export function createApiHandler({
           note: '新建文档',
           title: typeof body.title === 'string' && body.title !== '' ? body.title : '未命名文档',
           allowEmpty: true,
-          force: true,
+          createOnly: true,
         });
+        if (created.alreadyExists === true) {
+          sendJson(res, 409, { error: 'document-exists', message: '已有同一标识的文档。' });
+          return;
+        }
         sendJson(res, 200, {
           ok: true,
           docId,
@@ -383,7 +392,7 @@ export function createApiHandler({
       if (route === '/doc' && method === 'GET') {
         const target = await resolveTarget(paramsFromUrl(url));
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = storeFor(target.workspacePath);
@@ -410,7 +419,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, config.maxDocumentBytes);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = storeFor(target.workspacePath);
@@ -484,7 +493,7 @@ export function createApiHandler({
       if (route === '/doc/version' && method === 'GET') {
         const target = await resolveTarget(paramsFromUrl(url));
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const n = Number(url.searchParams.get('n'));
@@ -502,7 +511,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, config.maxDocumentBytes);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = storeFor(target.workspacePath);
@@ -540,7 +549,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 64 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const setId = typeof body.setId === 'string' ? body.setId : '';
@@ -554,7 +563,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 64 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const wanted = typeof body.typeId === 'string' ? body.typeId : '';
@@ -585,7 +594,7 @@ export function createApiHandler({
       if (route === '/annotations' && method === 'GET') {
         const target = await resolveTarget(paramsFromUrl(url));
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const doc = await storeFor(target.workspacePath).readDoc(target.docId);
@@ -600,7 +609,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 256 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = annotationsFor(target.workspacePath);
@@ -623,7 +632,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 256 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = annotationsFor(target.workspacePath);
@@ -650,7 +659,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 64 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = annotationsFor(target.workspacePath);
@@ -667,7 +676,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 64 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         bus?.setWriting?.(target.docId, body.active === true, typeof body.note === 'string' ? body.note : '');
@@ -682,7 +691,7 @@ export function createApiHandler({
       if (route === '/type-prompt' && method === 'GET') {
         const target = await resolveTarget(paramsFromUrl(url));
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const typeId = url.searchParams.get('typeId') ?? '';
@@ -712,7 +721,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, config.maxDocumentBytes);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const typeId = typeof body.typeId === 'string' ? body.typeId : '';
@@ -763,7 +772,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 256 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const created = await libraryFor(target.workspacePath).createSet({
@@ -781,7 +790,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 256 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const updated = await libraryFor(target.workspacePath).updateSet(body.id, {
@@ -801,7 +810,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 64 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const removed = await libraryFor(target.workspacePath).removeSet(body.id);
@@ -814,7 +823,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 64 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const removed = await libraryFor(target.workspacePath).removeType(body.id);
@@ -833,7 +842,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 256 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = storeFor(target.workspacePath);
@@ -846,7 +855,7 @@ export function createApiHandler({
         const specId =
           typeof body.specId === 'string' && body.specId !== ''
             ? body.specId
-            : (doc.meta.format?.spec ?? 'plain-docx');
+            : savedDocxSpec(doc.meta.format);
         const found = getFormatSpec(specId);
         if (found === null) {
           sendJson(res, 400, {
@@ -930,7 +939,7 @@ export function createApiHandler({
       if (route === '/suggestions' && method === 'GET') {
         const target = await resolveTarget(paramsFromUrl(url));
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const doc = await storeFor(target.workspacePath).readDoc(target.docId);
@@ -943,7 +952,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 256 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = suggestionsFor(target.workspacePath);
@@ -969,7 +978,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 256 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = suggestionsFor(target.workspacePath);
@@ -1030,7 +1039,7 @@ export function createApiHandler({
         const body = await readJsonBody(req, 64 * 1024);
         const target = await resolveTarget(body);
         if (target.error !== undefined) {
-          sendJson(res, 400, { error: target.error });
+          sendJson(res, 400, target);
           return;
         }
         const store = suggestionsFor(target.workspacePath);

@@ -1316,6 +1316,7 @@ window.__ModuleLoader__.load({
         const start = el === null ? 0 : el.selectionStart;
         const end = el === null ? 0 : el.selectionEnd;
         const next = transformSelection(textRef.current, start, end, kind);
+        textRef.current = next.value;
         setText(next.value);
         dirtyRef.current = true;
         setStatus('dirty');
@@ -1641,7 +1642,11 @@ window.__ModuleLoader__.load({
         setExporting(true);
         setExportResult(null);
         try {
-          const { ok, data } = await apiPost('/export', {
+          if (dirtyRef.current) {
+            const saved = await save();
+            if (!saved || dirtyRef.current) return;
+          }
+          const { data } = await apiPost('/export', {
             ...targetBody(target),
             specId: exportSpec === '' ? undefined : exportSpec,
             // 导出前先让用户选保存位置（系统目录选择框）。
@@ -1721,13 +1726,14 @@ window.__ModuleLoader__.load({
       // ---- 保存 ----------------------------------------------------------
       const save = React.useCallback(
         async (options = {}) => {
-          if (savingRef.current) return;
+          if (savingRef.current) return false;
           savingRef.current = true;
           setStatus('saving');
+          const content = textRef.current;
           try {
             const { status: httpStatus, data } = await apiPost('/doc', {
               ...targetBody(target),
-              content: textRef.current,
+              content,
               baseVersion: baseVersionRef.current,
               source: options.source ?? 'user',
               note: options.note ?? '',
@@ -1759,12 +1765,14 @@ window.__ModuleLoader__.load({
             }
             applyServer({ ...data, exists: true });
             setConflict(null);
-            dirtyRef.current = false;
+            dirtyRef.current = textRef.current !== content;
             setMessage(data.unchanged === true ? '内容未变化，未生成新版本。' : `已保存为 v${data.latest.n}。`);
-            setStatus('ready');
+            setStatus(dirtyRef.current ? 'dirty' : 'ready');
+            return !dirtyRef.current;
           } catch (error) {
             setStatus('error');
             setMessage(`保存失败：${String(error)}`);
+            return false;
           } finally {
             savingRef.current = false;
           }
@@ -1788,6 +1796,7 @@ window.__ModuleLoader__.load({
         // 结果就是「边写边闪、内容对不上」）。写入结束即恢复可编辑。
         if (writing.active) return;
         const next = event.target.value;
+        textRef.current = next;
         setText(next);
         if (next.trim() !== '') setEmptyBlocked(false);
         const latestContent = doc?.latest?.content ?? '';
@@ -2315,13 +2324,13 @@ window.__ModuleLoader__.load({
                   ),
                 ),
               ),
-              // 只有 DOCX 才需要一个动作按钮（导出是真动作）。
-              currentSet !== undefined && currentSet.kind === 'docx'
+              // 默认体例可以导出通用 DOCX，Markdown 专用体例仍只用于写作。
+              currentSetId === '' || currentSet?.kind === 'docx'
                 ? iconButton({
                     icon: exporting ? IconRefresh : IconDownload,
                     title: exporting ? '正在导出…' : '导出 DOCX（会先让你选保存位置，生成后回读校验）',
                     primary: true,
-                    disabled: exporting,
+                    disabled: exporting || status === 'loading' || savingRef.current || text.trim() === '',
                     onClick: () => void applyFormatSpec(),
                   })
                 : null,
@@ -2900,6 +2909,7 @@ window.__ModuleLoader__.load({
           iconButton({
             icon: IconDoc,
             title: '新建文档（在当前工作区）',
+            disabled: targetWorkspace === null,
             onClick: () => void createDocument(),
           }),
           iconButton({
@@ -2922,28 +2932,35 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         let cancelled = false;
-        apiGet('/docs')
-          .then(({ ok, data }) => {
-            if (cancelled || !ok) return;
-            setIndex(data);
-            if (selected === null && Array.isArray(data.documents) && data.documents.length > 0) {
-              let remembered = null;
-              try {
-                remembered = localStorage.getItem(WORKBENCH_SELECTION_KEY);
-              } catch {
-                remembered = null;
+        let retry;
+        const loadIndex = () => {
+          apiGet('/docs')
+            .then(({ ok, data }) => {
+              if (cancelled || !ok) return;
+              setIndex(data);
+              // DSH 可能在工作台开启后才建立默认工作区。
+              if (data.workspaces.length === 0) retry = setTimeout(loadIndex, 1200);
+              if (selected === null && Array.isArray(data.documents) && data.documents.length > 0) {
+                let remembered = null;
+                try {
+                  remembered = localStorage.getItem(WORKBENCH_SELECTION_KEY);
+                } catch {
+                  remembered = null;
+                }
+                const match =
+                  remembered === null
+                    ? undefined
+                    : data.documents.find((d) => `${d.workspace}|${d.docId}` === remembered);
+                const first = match ?? data.documents[0];
+                setSelected({ workspace: first.workspace, docId: first.docId });
               }
-              const match =
-                remembered === null
-                  ? undefined
-                  : data.documents.find((d) => `${d.workspace}|${d.docId}` === remembered);
-              const first = match ?? data.documents[0];
-              setSelected({ workspace: first.workspace, docId: first.docId });
-            }
-          })
-          .catch(() => {});
+            })
+            .catch(() => {});
+        };
+        loadIndex();
         return () => {
           cancelled = true;
+          clearTimeout(retry);
         };
       }, [reloadToken]);
 
@@ -2982,7 +2999,9 @@ window.__ModuleLoader__.load({
                 ? h(
                     'div',
                     { className: 'wcv-empty' },
-                    '这个工作区还没有文档。在对话旁的写作画布里写点什么，或直接点右侧开始输入，第一个版本就会出现在这里。',
+                    targetWorkspace === null
+                      ? '请先在 DSH 侧栏添加工作区，再刷新文档列表。'
+                      : '这个工作区还没有文档。点「新建文档」就可以开始写作。',
                   )
                 : index.documents.map((doc) =>
                     h(
@@ -3013,6 +3032,7 @@ window.__ModuleLoader__.load({
                 icon: IconPlus,
                 title: '新建文档',
                 primary: true,
+                disabled: targetWorkspace === null,
                 onClick: () => void createDocument(),
               }),
               iconButton({ icon: IconRefresh, title: '刷新列表', onClick: () => setReloadToken((n) => n + 1) }),

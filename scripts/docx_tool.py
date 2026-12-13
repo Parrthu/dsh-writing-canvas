@@ -35,6 +35,7 @@ from typing import Any
 try:
     import docx
     from docx import Document
+    from docx.enum.style import WD_STYLE_TYPE
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -59,6 +60,9 @@ except ImportError as exc:  # pragma: no cover - 环境缺库时给出可读原�
 
 # 支持的 Markdown 子集：标题、引用、无序/有序列表、分隔线、空行分段，
 # 以及行内 **加粗**、*斜体*、`代码`。其余语法按普通文本处理（不猜测、不报错）。
+
+BODY_STYLE = "Writing Canvas Body"
+LIST_STYLES = ("List Bullet", "List Number")
 
 INLINE_PATTERN = re.compile(r"(\*\*.+?\*\*|\*[^*]+?\*|`[^`]+?`)")
 
@@ -228,6 +232,9 @@ def build_document(content: str, spec: dict, title: str | None) -> Document:
 
     # 默认样式也设成正文规格，避免未显式设置的文字走回 Word 默认字体。
     normal = document.styles["Normal"]
+    body_style = document.styles.add_style(BODY_STYLE, WD_STYLE_TYPE.PARAGRAPH)
+    body_style.base_style = normal
+    body_style.hidden = True
     normal.font.name = spec["body"].get("fontAscii") or "Times New Roman"
     normal.font.size = Pt(float(spec["body"].get("sizePt") or 12))
     normal_rpr = normal.element.get_or_add_rPr()
@@ -295,9 +302,9 @@ def build_document(content: str, spec: dict, title: str | None) -> Document:
             apply_run_font(paragraph.add_run("—" * 18), spec["body"])
             continue
 
-        paragraph = document.add_paragraph()
+        paragraph = document.add_paragraph(style=body_style if kind == "body" else None)
         if kind in ("ul", "ol"):
-            paragraph.style = document.styles["List Bullet" if kind == "ul" else "List Number"]
+            paragraph.style = document.styles[LIST_STYLES[0] if kind == "ul" else LIST_STYLES[1]]
             apply_paragraph_format(paragraph, {**spec["body"], "firstLineIndentChars": 0})
             run_spec = spec["body"]
         else:
@@ -395,30 +402,33 @@ def verify_document(path: str, spec: dict) -> dict:
             check("标题·字号(pt)", title_spec.get("sizePt"), actual_pt, _close(actual_pt, title_spec.get("sizePt")))
             check("标题·中文字体", title_spec.get("fontEastAsia"), east_asia_font_of(runs[0]), east_asia_font_of(runs[0]) == title_spec.get("fontEastAsia"))
 
-    # 正文段落：**按字体定位真正的正文段**，而不是盲取第二段。
-    # 标题、各级标题、引用各有自己的字体，取错了会得到一堆假失败。
-    body_paragraphs = [p for p in paragraphs[1:] if p.text.strip() != ""]
+    # 新文件通过段落样式识别正文，避免把同样使用正文字体的列表或标题当作正文。
+    # 旧文件没有此样式，仍可按字体取样。
+    body_paragraphs = paragraphs[1:]
     body_font = body.get("fontEastAsia")
-    body_samples: list = []
     font_histogram: dict[str, int] = {}
+    legacy_samples = []
     for paragraph in body_paragraphs:
-        runs = [r for r in paragraph.runs if r.text.strip() != ""]
-        if not runs:
-            continue
-        font = east_asia_font_of(runs[0])
+        run = next((r for r in paragraph.runs if r.text.strip()), None)
+        font = east_asia_font_of(run) if run is not None else None
         if font:
             font_histogram[font] = font_histogram.get(font, 0) + 1
         if font == body_font:
-            body_samples.append(paragraph)
+            legacy_samples.append(paragraph)
 
-    check(
-        "正文段落数(使用正文字体)",
-        ">=1",
-        len(body_samples),
-        len(body_samples) >= 1,
-    )
+    tracked = BODY_STYLE in document.styles
+    if tracked:
+        body_samples = [p for p in body_paragraphs if p.style.name == BODY_STYLE]
+        list_samples = [p for p in body_paragraphs if p.style.name in LIST_STYLES]
+    else:
+        body_samples = legacy_samples
+        list_samples = []
 
-    sample = body_samples[0] if body_samples else None
+    samples = body_samples or list_samples
+    if not tracked or samples:
+        matching = sum(east_asia_font_of(next(r for r in p.runs if r.text.strip())) == body_font for p in samples)
+        check("正文段落数(使用正文字体)", ">=1", matching, matching >= 1)
+    sample = samples[0] if samples else None
     if sample is not None:
         runs = [r for r in sample.runs if r.text.strip() != ""]
         size = runs[0].font.size
@@ -443,7 +453,7 @@ def verify_document(path: str, spec: dict) -> dict:
             check("正文·行距倍数", body.get("lineSpacingMultiple"), actual, _close(actual, body.get("lineSpacingMultiple"), 0.05))
 
     # 首行缩进（按字符）
-    if sample is not None and body.get("firstLineIndentChars"):
+    if body_samples and body.get("firstLineIndentChars"):
         ppr = sample._p.find(qn("w:pPr"))
         ind = None if ppr is None else ppr.find(qn("w:ind"))
         chars = None if ind is None else ind.get(qn("w:firstLineChars"))
