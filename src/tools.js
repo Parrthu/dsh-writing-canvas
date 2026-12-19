@@ -15,7 +15,7 @@
  */
 
 import { exportDocx } from './format/docx.js';
-import { getFormatSpec, listFormatSpecs } from './format/specs.js';
+import { getFormatSpec, listFormatSpecs, savedDocxSpec } from './format/specs.js';
 import { docIdOfSession } from './routes.js';
 import { BUILTIN_MARKDOWN_SETS } from './library.js';
 import { getType, listTypes } from './types/registry.js';
@@ -380,7 +380,7 @@ export function registerWritingTools({
       const specId =
         typeof args.specId === 'string' && args.specId !== ''
           ? args.specId
-          : (doc.meta.format?.spec ?? 'plain-docx');
+          : savedDocxSpec(doc.meta.format);
       const found = getFormatSpec(specId);
       if (found === null) {
         return {

@@ -14,10 +14,10 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { constants, existsSync, readdirSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -104,26 +104,19 @@ async function runJob(options) {
     return { ok: false, error: 'script-missing', message: `找不到格式脚本：${SCRIPT_PATH}` };
   }
 
-  const jobPath = `${options.outPath}.job.json`;
-  await mkdir(dirname(options.outPath), { recursive: true });
-  await writeFile(
-    jobPath,
-    JSON.stringify(
-      {
-        mode: 'generate',
-        content: options.content,
-        spec: options.spec,
-        specId: options.specId,
-        title: options.title,
-        outPath: options.outPath,
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
+  const jobDir = await mkdtemp(join(tmpdir(), 'writing-canvas-export-'));
+  const jobPath = join(jobDir, 'job.json');
+  const stagedFile = join(jobDir, 'document.docx');
 
   try {
+    await writeFile(jobPath, JSON.stringify({
+      mode: 'generate',
+      content: options.content,
+      spec: options.spec,
+      specId: options.specId,
+      title: options.title,
+      outPath: stagedFile,
+    }), 'utf8');
     const { stdout } = await run(python.path, [SCRIPT_PATH, jobPath], {
       timeout: 120_000,
       maxBuffer: 16 * 1024 * 1024,
@@ -133,7 +126,23 @@ async function runJob(options) {
     if (start === -1) {
       return { ok: false, error: 'bad-output', message: `Python 未返回 JSON：${text.slice(0, 500)}` };
     }
-    return JSON.parse(text.slice(start));
+    const report = JSON.parse(text.slice(start));
+    if (typeof report.file !== 'string') return report;
+
+    // 已校验的文件才会复制到导出目录。校验报告未通过时也保留文件，便于检查。
+    // COPYFILE_EXCL 由文件系统保证不会替换已有文件，包括同时导出时。
+    const extension = extname(options.outPath);
+    const stem = options.outPath.slice(0, -extension.length);
+    await mkdir(dirname(options.outPath), { recursive: true });
+    for (let number = 1; ; number += 1) {
+      const file = number === 1 ? options.outPath : `${stem}-${number}${extension}`;
+      try {
+        await copyFile(stagedFile, file, constants.COPYFILE_EXCL);
+        return { ...report, file };
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+      }
+    }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const stdout = typeof error?.stdout === 'string' ? error.stdout : '';
@@ -143,7 +152,7 @@ async function runJob(options) {
       message: `${detail}\n${stdout.slice(0, 1000)}`,
     };
   } finally {
-    await rm(jobPath, { force: true });
+    await rm(jobDir, { recursive: true, force: true });
   }
 }
 
@@ -188,7 +197,7 @@ export async function exportDocx(options) {
   const safeName = String(options.title ?? options.docId ?? 'document')
     .replace(/[\\/:*?"<>|\s]+/g, '_')
     .slice(0, 60);
-  const outPath = resolveExportPath({
+  const requestedPath = resolveExportPath({
     workspacePath: options.workspacePath,
     stateDir: options.stateDir,
     outDir: options.outDir,
@@ -202,12 +211,13 @@ export async function exportDocx(options) {
     spec: options.spec,
     specId: options.specId,
     title: options.title,
-    outPath,
+    outPath: requestedPath,
   });
 
-  if (report.ok === false && report.error !== undefined && report.verification === undefined) {
+  if (typeof report.file !== 'string') {
     return report;
   }
+  const outPath = report.file;
   return {
     ...report,
     specId: options.specId,
@@ -231,16 +241,17 @@ export async function verifyDocx(options) {
   if (!existsSync(options.outPath)) {
     return { ok: false, error: 'file-missing', message: `文件不存在：${options.outPath}` };
   }
-  const jobPath = `${options.outPath}.verify.json`;
-  await writeFile(jobPath, JSON.stringify({ mode: 'verify', outPath: options.outPath, spec: options.spec }), 'utf8');
+  const jobDir = await mkdtemp(join(tmpdir(), 'writing-canvas-verify-'));
+  const jobPath = join(jobDir, 'job.json');
   try {
+    await writeFile(jobPath, JSON.stringify({ mode: 'verify', outPath: options.outPath, spec: options.spec }), 'utf8');
     const { stdout } = await run(python.path, [SCRIPT_PATH, jobPath], { timeout: 60_000 });
     const text = stdout.trim();
     return JSON.parse(text.slice(text.indexOf('{')));
   } catch (error) {
     return { ok: false, error: 'run-failed', message: String(error) };
   } finally {
-    await rm(jobPath, { force: true });
+    await rm(jobDir, { recursive: true, force: true });
   }
 }
 

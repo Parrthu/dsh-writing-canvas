@@ -1,6 +1,6 @@
 {
   "name": "dsh-writing-canvas",
-  "version": "0.2.0",
+  "version": "0.2.1-local.2",
   "description": "DeepSeek Harness 的写作插件：对话旁边常驻一块写作画布，选中即改、可批注、带不可变版本历史，并能导出带版式校验的 DOCX。",
   "type": "module",
   "license": "MIT",
@@ -21,6 +21,7 @@
     "src",
     "client",
     "presets",
+    "scripts/docx_tool.py",
     "cordis.patch.yml",
     "README.md"
   ],
@@ -30,7 +31,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": "0.2.0-rc.2"
+    "dsh": "0.2.0-rc.2 || 0.2.2-rc.5"
   },
   "dsh": {
     "manifestVersion": 1,

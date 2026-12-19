@@ -9,19 +9,24 @@ DeepSeek Harness 的写作插件，包名 `dsh-writing-canvas`。
 
 ## 安装
 
-本插件通过 GitHub Release 的包体分发，还没上 npm。
+本地试用包是 `dsh-writing-canvas-0.2.1-local.2.tgz`。候选包声明支持 DSH
+`0.2.0-rc.2` 和 `0.2.2-rc.5`，本次使用后者验证。公开发行版 `0.1.0` 只声明支持
+`0.2.0-rc.2`。
+
+在试用用的独立配置中安装本地包：
 
 ```bash
-# 从 Release 下载安装（推荐）
-gh release download v0.1.0 --repo Parrthu/dsh-writing-canvas --pattern '*.tgz'
-dsh plugin --profile <profile> add file:./dsh-writing-canvas-0.1.0.tgz
-
-# 或者直接用源码目录
-dsh plugin --profile <profile> add file:/path/to/写作插件
+dsh plugin --profile web add --offline --ignore-scripts file:./dsh-writing-canvas-0.2.1-local.2.tgz
+dsh --profile web --host 127.0.0.1 --no-open
 ```
 
-装完要**重启一次** DeepSeek Harness。
-DOCX 导出靠 `python-docx`，DSH 已经内置了。
+使用独立的 `HOME` 和 `DSH_HOME`，详细步骤见随包试用说明。打开写作工作台前，先在 DSH
+添加一个工作区。点击「新建文档」即可写作，手动编辑和导出无需模型。
+
+默认可导出通用 DOCX，也可以选用内置 DOCX 版式。系统目录选择器不可用时，文件存到
+工作区的 `.writing-canvas/exports/`，界面会显示实际位置。导出所需的 Python 必须可以
+`import docx`，也可以通过 `DSH_PYTHON` 指定解释器。同名文件保留，并为新导出文件添加编号。
+有序列表按每组的首号使用 Word 原生编号，章节可通过 Word 的大纲浏览。
 
 卸载：
 
@@ -84,7 +89,7 @@ dsh plugin --profile <profile> remove dsh-writing-canvas
 ## 开发
 
 ```bash
-npm test          # 194 项行为测试，不依赖 DSH 运行时
+npm test          # 行为测试，不依赖 DSH 运行时
 npm run check     # 语法检查
 ```
 
@@ -104,7 +109,7 @@ npm run check     # 语法检查
 │  └─ types/registry.js + 5 个类型包
 ├─ client/client.js             浏览器半体（就是最终产物）
 ├─ scripts/docx_tool.py         python-docx 生成 + 回读校验
-├─ test/                        194 项测试
+├─ test/                        行为测试
 └─ docs/
 ```
 
