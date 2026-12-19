@@ -1,0 +1,29 @@
+name: Verify canvas and DOCX
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test canvas and inspect a freshly generated Word file
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/canvas-python"
+          PYTHON="$RUNNER_TEMP/canvas-python/bin/python"
+          "$PYTHON" -m pip install --disable-pip-version-check --only-binary=:all: python-docx==1.2.0
+          export WRITING_CANVAS_PYTHON="$PYTHON"
+          npm --prefix "." run check
+          npm --prefix "." test
+          "$PYTHON" test/check_docx_numbering.py "scripts/docx_tool.py"
